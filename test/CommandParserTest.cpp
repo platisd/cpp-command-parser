@@ -1288,3 +1288,116 @@ TEST(CommandParserTest, ParsedCommandImpl_WhenParsedCommand_WillReturnCorrectId)
     ASSERT_TRUE(parsedCommand.is(command));
     EXPECT_EQ(parsedCommand.id(), expectedCommand);
 }
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionsProvided_WillParseAllTypes)
+{
+    using CommandParser::operator""_b;
+    using CommandParser::operator""_d;
+    using CommandParser::operator""_f;
+    using CommandParser::operator""_i;
+    using CommandParser::operator""_l;
+    using CommandParser::operator""_ld;
+    using CommandParser::operator""_ll;
+    using CommandParser::operator""_s;
+    using CommandParser::operator""_ul;
+    using CommandParser::operator""_ull;
+
+    const auto command = UnparsedCommand::create("get", "Get key"s)
+                             .withOption("intOpt"_i)
+                             .withOption("longOpt"_l)
+                             .withOption("llOpt"_ll)
+                             .withOption("ulOpt"_ul)
+                             .withOption("ullOpt"_ull)
+                             .withOption("floatOpt"_f)
+                             .withOption("doubleOpt"_d)
+                             .withOption("ldOpt"_ld)
+                             .withOption("boolTrue"_b)
+                             .withOption("boolFalse"_b)
+                             .withOption("strOpt"_s)
+                             .withOptions({ "flag" })
+                             .withArgs<std::string>();
+
+    auto arguments = makeArray(
+        "binary"s,
+        "get",
+        "--intOpt",
+        "-42",
+        "--longOpt",
+        "100000",
+        "--llOpt",
+        "9000000000",
+        "--ulOpt",
+        "42",
+        "--ullOpt",
+        "9000000001",
+        "--floatOpt",
+        "1.5",
+        "--doubleOpt",
+        "2.25",
+        "--ldOpt",
+        "3.5",
+        "--boolTrue",
+        "true",
+        "--boolFalse",
+        "false",
+        "--strOpt=hello",
+        "--flag",
+        "myKey");
+    auto argv = toArgv(arguments);
+    std::tuple commands { command };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(command));
+    EXPECT_EQ(std::get<0>(parsedCommand.getArgs(command)), "myKey");
+    EXPECT_TRUE(parsedCommand.hasOption("flag"));
+    EXPECT_EQ(parsedCommand.getOption("intOpt"_i), -42);
+    EXPECT_EQ(parsedCommand.getOption("longOpt"_l), 100000L);
+    EXPECT_EQ(parsedCommand.getOption("llOpt"_ll), 9000000000LL);
+    EXPECT_EQ(parsedCommand.getOption("ulOpt"_ul), 42UL);
+    EXPECT_EQ(parsedCommand.getOption("ullOpt"_ull), 9000000001ULL);
+    EXPECT_FLOAT_EQ(parsedCommand.getOption("floatOpt"_f).value(), 1.5F);
+    EXPECT_DOUBLE_EQ(parsedCommand.getOption("doubleOpt"_d).value(), 2.25);
+    EXPECT_DOUBLE_EQ(static_cast<double>(parsedCommand.getOption("ldOpt"_ld).value()), 3.5);
+    EXPECT_EQ(parsedCommand.getOption("boolTrue"_b), true);
+    EXPECT_EQ(parsedCommand.getOption("boolFalse"_b), false);
+    EXPECT_EQ(parsedCommand.getOption("strOpt"_s), "hello");
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionMissingOrWithoutValue_WillReturnNullopt)
+{
+    using namespace CommandParser::literals;
+
+    const auto command = UnparsedCommand::create("run", "Run task"s)
+                             .withOption("--retries"_i)
+                             .withOption("label"_s);
+    auto arguments = makeArray("binary"s, "run", "--retries");
+    auto argv = toArgv(arguments);
+    std::tuple commands { command };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(command));
+    EXPECT_FALSE(parsedCommand.getOption("retries"_i).has_value());
+    EXPECT_FALSE(parsedCommand.getOption("--label"_s).has_value());
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionSharesNameWithPositional_DoesNotConsumeAsPositional)
+{
+    using CommandParser::operator""_i;
+    using CommandParser::operator""_s;
+
+    const auto command = UnparsedCommand::create("get", "Get key"s)
+                             .withOption("count"_i)
+                             .withOption("name"_s)
+                             .withArgs<std::string, std::optional<std::string>>();
+    auto arguments = makeArray("binary"s, "get", "--count", "3", "firstArg", "--name", "alice");
+    auto argv = toArgv(arguments);
+    std::tuple commands { command };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(command));
+    const auto [first, second] = parsedCommand.getArgs(command);
+    EXPECT_EQ(first, "firstArg");
+    EXPECT_FALSE(second.has_value());
+    EXPECT_EQ(parsedCommand.getOption("count"_i), 3);
+    EXPECT_EQ(parsedCommand.getOption("name"_s), "alice");
+}
