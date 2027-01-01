@@ -10,6 +10,7 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -249,6 +250,29 @@ template <typename T, typename... Types>
 struct typeInTuple<T, std::tuple<Types...>> : std::disjunction<std::is_same<T, Types>...> {
 };
 
+template <typename T>
+class CommandParserOption
+{
+public:
+    static_assert(!isVector<T>::value, "CommandParserOption cannot be a vector");
+    static_assert(!isOptional<T>::value, "CommandParserOption cannot be an optional");
+    static_assert(
+        isAllowedType<T>::value,
+        "Option type must be one of the supported argument types");
+
+    explicit CommandParserOption(std::string name)
+        : name_ { std::move(name) }
+    {
+    }
+
+    [[nodiscard]] const std::string& name() const { return name_; }
+
+    using Type = T;
+
+private:
+    std::string name_;
+};
+
 template <typename CommandTypes, typename SubcommandsTypes = std::tuple<>>
 class UnparsedCommandImpl
 {
@@ -294,12 +318,14 @@ public:
         std::string description,
         std::string usage,
         std::unordered_set<std::string> options,
-        SubcommandsTypes subcommands = {})
+        SubcommandsTypes subcommands = {},
+        std::unordered_set<std::string> valuedOptions = {})
         : id_ { std::move(id) }
         , aliases_ { std::move(aliases) }
         , description_ { std::move(description) }
         , usage_ { std::move(usage) }
         , options_ { std::move(options) }
+        , valuedOptions_ { std::move(valuedOptions) }
         , subcommands_ { std::move(subcommands) }
     {
         for (const auto& option : options_) {
@@ -388,6 +414,13 @@ public:
     std::unordered_set<std::string> shortOptions() const { return shortOptions_; };
 
     /**
+     * @brief Get the command options that expect a value
+     * @return The command valued options
+     * @warning This function is to be used mostly internally
+     */
+    std::unordered_set<std::string> valuedOptions() const { return valuedOptions_; };
+
+    /**
      * @brief Get the subcommands for this command
      * @return The subcommands tuple
      * @warning This function is to be used mostly internally
@@ -415,8 +448,9 @@ public:
             "Cannot add arguments to a command that has subcommands. "
             "Use arguments on the subcommands instead or create a new (sub)command.");
         using ConcatinatedTypes = decltype(std::tuple_cat(std::declval<CommandTypes>(), std::tuple<T...> {}));
-        return UnparsedCommandImpl<ConcatinatedTypes, SubcommandsTypes> { id_,    aliases_, description_,
-                                                                          usage_, options_, subcommands_ };
+        return UnparsedCommandImpl<ConcatinatedTypes, SubcommandsTypes> {
+            id_, aliases_, description_, usage_, options_, subcommands_, valuedOptions_
+        };
     }
 
     /**
@@ -435,7 +469,26 @@ public:
         }
         sanitizedOptions.insert(options_.begin(), options_.end());
         return UnparsedCommandImpl<CommandTypes, SubcommandsTypes> {
-            id_, aliases_, description_, usage_, std::move(sanitizedOptions), subcommands_
+            id_, aliases_, description_, usage_, std::move(sanitizedOptions), subcommands_, valuedOptions_
+        };
+    }
+
+    /**
+     * @brief Construct a new command with an additional typed option that expects a value
+     * @tparam OptionType The value type expected for the option
+     * @param option Option descriptor created with CommandParser literals (e.g. "count"_i)
+     * @return A new command with the additional typed option
+     */
+    template <typename OptionType>
+    UnparsedCommandImpl<CommandTypes, SubcommandsTypes>
+    withOption(const CommandParserOption<OptionType>& option) const
+    {
+        auto view = std::string_view { option.name() };
+        removeAllLeading(view, '-');
+        auto updatedValuedOptions = valuedOptions_;
+        updatedValuedOptions.emplace(view);
+        return UnparsedCommandImpl<CommandTypes, SubcommandsTypes> {
+            id_, aliases_, description_, usage_, options_, subcommands_, std::move(updatedValuedOptions)
         };
     }
 
@@ -446,8 +499,9 @@ public:
     UnparsedCommandImpl<CommandTypes, SubcommandsTypes> withAliases(std::unordered_set<std::string> aliases) const
     {
         aliases.insert(aliases_.begin(), aliases_.end());
-        return UnparsedCommandImpl<CommandTypes, SubcommandsTypes> { id_,    std::move(aliases), description_,
-                                                                     usage_, options_,           subcommands_ };
+        return UnparsedCommandImpl<CommandTypes, SubcommandsTypes> {
+            id_, std::move(aliases), description_, usage_, options_, subcommands_, valuedOptions_
+        };
     }
 
     /**
@@ -464,9 +518,9 @@ public:
             "Cannot add subcommands to a command that has arguments. "
             "Use arguments on the subcommands instead or create a new (sub)command.");
         using NewSubcommandsTypes = std::tuple<Subcommands...>;
-        return UnparsedCommandImpl<CommandTypes, NewSubcommandsTypes> { id_,          aliases_,
-                                                                        description_, usage_,
-                                                                        options_,     std::make_tuple(subcommands...) };
+        return UnparsedCommandImpl<CommandTypes, NewSubcommandsTypes> {
+            id_, aliases_, description_, usage_, options_, std::make_tuple(subcommands...), valuedOptions_
+        };
     }
 
 private:
@@ -476,6 +530,7 @@ private:
     std::string usage_ {};
     std::unordered_set<std::string> options_ {};
     std::unordered_set<std::string> shortOptions_ {};
+    std::unordered_set<std::string> valuedOptions_ {};
     SubcommandsTypes subcommands_ {};
 };
 
@@ -535,28 +590,49 @@ public:
             return;
         }
         const std::string commandId { argv[1] };
-        std::vector<std::string> unparsedArgs {};
-        std::vector<std::string> unparsedOptions {};
-        for (int i = 2; i < argc; ++i) {
-            std::string_view argument { argv[i] };
-            if (details::isAnOption(argument)) {
-                details::removeAllLeading(argument, '-');
-                unparsedOptions.emplace_back(argument.data());
-            } else {
-                details::removeAllLeading(argument, '\\');
-                unparsedArgs.emplace_back(argument.data());
-            }
-        }
 
         // Find if the commandId exists in the supplied commands
         bool commandFound {};
         bool commandHasCorrectArguments {};
         details::visitTuple(
             commands,
-            [&commandId, &commandFound, &unparsedArgs, &commandHasCorrectArguments, &unparsedOptions, this, index = 0U](
+            [&commandId, &commandFound, &commandHasCorrectArguments, argc, argv, this, index = 0U](
                 auto&& command) mutable {
                 if (command.matches(commandId)) {
                     commandFound = true;
+                    const auto availableValuedOptions = command.valuedOptions();
+                    std::vector<std::string> unparsedArgs {};
+                    std::vector<std::string> unparsedOptions {};
+                    std::unordered_map<std::string, std::string> rawOptionValues {};
+                    for (int i = 2; i < argc; ++i) {
+                        std::string_view argument { argv[i] };
+                        if (details::isAnOption(argument)) {
+                            details::removeAllLeading(argument, '-');
+                            const auto equalsPos = argument.find('=');
+                            if (equalsPos != std::string_view::npos) {
+                                const auto name = std::string { argument.substr(0, equalsPos) };
+                                if (availableValuedOptions.find(name) != availableValuedOptions.end()) {
+                                    rawOptionValues[name] = std::string { argument.substr(equalsPos + 1) };
+                                } else {
+                                    unparsedOptions.emplace_back(argument);
+                                }
+                            } else if (availableValuedOptions.find(std::string { argument })
+                                       != availableValuedOptions.end()) {
+                                const auto name = std::string { argument };
+                                if (i + 1 < argc) {
+                                    rawOptionValues[name] = std::string { argv[++i] };
+                                } else {
+                                    std::cerr << "Missing value for option: " << name << std::endl;
+                                }
+                            } else {
+                                unparsedOptions.emplace_back(argument);
+                            }
+                        } else {
+                            details::removeAllLeading(argument, '\\');
+                            unparsedArgs.emplace_back(argument);
+                        }
+                    }
+
                     // Check if command has subcommands - if so, don't check argument count for main command
                     if constexpr (std::decay_t<decltype(command)>::hasSubcommands()) {
                         commandHasCorrectArguments = true;
@@ -609,6 +685,10 @@ public:
                     }
                     // Match options (for both commands with and without subcommands)
                     if (commandHasCorrectArguments) {
+                        for (const auto& [name, value] : rawOptionValues) {
+                            parsedOptions_.emplace(name);
+                            parsedOptionValues_[name] = value;
+                        }
                         for (const auto& unparsedOption : unparsedOptions) {
                             // Match stand-alone options
                             const auto availableOptions = command.options();
@@ -700,6 +780,29 @@ public:
     }
 
     /**
+     * @brief Get the parsed value for the supplied typed option, if present
+     * @tparam OptionType The value type associated with the option descriptor
+     * @param option Option descriptor created with CommandParser literals (e.g. "count"_i)
+     * @return Parsed option value or std::nullopt if the option was not supplied
+     */
+    template <typename OptionType>
+    [[nodiscard]] std::optional<OptionType>
+    getOption(const details::CommandParserOption<OptionType>& option) const
+    {
+        std::string_view view { option.name() };
+        details::removeAllLeading(view, '-');
+        const auto it = parsedOptionValues_.find(std::string { view });
+        if (it == parsedOptionValues_.end()) {
+            return std::nullopt;
+        }
+        OptionType value {};
+        const std::vector<std::string> singleValue { it->second };
+        const unsigned int idx = 0U;
+        parseArgument(value, singleValue, idx);
+        return value;
+    }
+
+    /**
      * @brief Get any unknown options encountered during parsing
      * @return A set of unknown options
      */
@@ -748,6 +851,7 @@ private:
     std::string commandId_ {};
     std::string helpPrompt_ {};
     std::unordered_set<std::string> parsedOptions_ {};
+    std::unordered_map<std::string, std::string> parsedOptionValues_ {};
     std::unordered_set<std::string> unknownOptions_ {};
 
     /**
@@ -778,52 +882,57 @@ private:
 
     template <typename ArgumentType>
     void parseArgument(ArgumentType& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+        const
     {
         argToSet = unparsedArgs[index];
     }
 
-    void parseArgument(int& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+    void parseArgument(int& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index) const
     {
         argToSet = std::stoi(unparsedArgs[index]);
     }
 
-    void parseArgument(long& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+    void parseArgument(long& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index) const
     {
         argToSet = std::stol(unparsedArgs[index]);
     }
 
     void parseArgument(long long& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+        const
     {
         argToSet = std::stoll(unparsedArgs[index]);
     }
 
     void parseArgument(unsigned long& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+        const
     {
         argToSet = std::stoul(unparsedArgs[index]);
     }
 
     void
     parseArgument(unsigned long long& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+        const
     {
         argToSet = std::stoull(unparsedArgs[index]);
     }
 
-    void parseArgument(float& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+    void parseArgument(float& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index) const
     {
         argToSet = std::stof(unparsedArgs[index]);
     }
 
-    void parseArgument(double& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+    void parseArgument(double& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index) const
     {
         argToSet = std::stod(unparsedArgs[index]);
     }
 
     void parseArgument(long double& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+        const
     {
         argToSet = std::stold(unparsedArgs[index]);
     }
 
-    void parseArgument(bool& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+    void parseArgument(bool& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index) const
     {
         for (const auto& trueValue : { "true", "yes", "1", "on" }) {
             const auto argumentIsTrueIgnoringCase
@@ -839,6 +948,7 @@ private:
 
     template <typename E>
     void parseArgument(std::vector<E>& argToSet, const std::vector<std::string>& unparsedArgs, unsigned int& index)
+        const
     {
         while (index < unparsedArgs.size()) {
             E element {};
@@ -851,6 +961,7 @@ private:
     template <typename E>
     void
     parseArgument(std::optional<E>& argToSet, const std::vector<std::string>& unparsedArgs, const unsigned int& index)
+        const
     {
         E element {};
         parseArgument(element, unparsedArgs, index);
@@ -885,3 +996,59 @@ template <typename T>
     return ParsedCommandImpl<T> { argc, argv, unparsedCommands };
 }
 } // namespace UnparsedCommand
+
+namespace CommandParser {
+inline namespace literals {
+
+[[nodiscard]] inline auto operator""_i(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<int> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_l(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<long> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_ll(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<long long> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_ul(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<unsigned long> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_ull(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<unsigned long long> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_f(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<float> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_d(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<double> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_ld(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<long double> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_b(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<bool> { std::string(optionName, size) };
+}
+
+[[nodiscard]] inline auto operator""_s(const char* optionName, std::size_t size)
+{
+    return details::CommandParserOption<std::string> { std::string(optionName, size) };
+}
+
+} // namespace literals
+} // namespace CommandParser
