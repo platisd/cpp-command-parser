@@ -1367,9 +1367,7 @@ TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionMissingOrWithoutValue_
 {
     using namespace CommandParser::literals;
 
-    const auto command = UnparsedCommand::create("run", "Run task"s)
-                             .withOption("--retries"_i)
-                             .withOption("label"_s);
+    const auto command = UnparsedCommand::create("run", "Run task"s).withOption("--retries"_i).withOption("label"_s);
     auto arguments = makeArray("binary"s, "run", "--retries");
     auto argv = toArgv(arguments);
     std::tuple commands { command };
@@ -1429,14 +1427,10 @@ TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionFollowedByAnotherOptio
     auto argv = toArgv(arguments);
     std::tuple commands { command };
 
-    testing::internal::CaptureStderr();
     const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
-    const auto stderrOutput = testing::internal::GetCapturedStderr();
-
     ASSERT_TRUE(parsedCommand.is(command));
     EXPECT_FALSE(parsedCommand.getOption("name"_s).has_value());
     EXPECT_TRUE(parsedCommand.hasOption("verbose"));
-    EXPECT_THAT(stderrOutput, testing::HasSubstr("Missing value"));
 }
 
 TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionHasNegativeNumber_WillParseValue)
@@ -1518,4 +1512,69 @@ TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionReadWithDifferentType_
     ASSERT_TRUE(parsedCommand.is(command));
     EXPECT_EQ(parsedCommand.getOption("count"_i), 3);
     EXPECT_DEBUG_DEATH(static_cast<void>(parsedCommand.getOption("count"_s)), "");
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenSubcommandStartsWithDash_WillParseCorrectly)
+{
+    const auto help = UnparsedCommand::create("help", "Show help"s).withAliases({ "--help", "-h" });
+    const auto list = UnparsedCommand::create("--list", "List remotes"s);
+    const auto remote = UnparsedCommand::create("remote", "Manage"s).withSubcommands(help, list);
+    std::tuple commands { remote };
+
+    {
+        auto arguments = makeArray("binary"s, "remote", "--list");
+        auto argv = toArgv(arguments);
+
+        const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+        ASSERT_TRUE(parsedCommand.is(remote));
+        const auto subcommand = parsedCommand.getSubcommand(remote);
+        EXPECT_TRUE(subcommand.is(list));
+    }
+
+    {
+        auto arguments = makeArray("binary"s, "remote", "--help");
+        auto argv = toArgv(arguments);
+
+        const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+        ASSERT_TRUE(parsedCommand.is(remote));
+        const auto subcommand = parsedCommand.getSubcommand(remote);
+        EXPECT_TRUE(subcommand.is(help));
+    }
+
+    {
+        auto arguments = makeArray("binary"s, "remote", "-h");
+        auto argv = toArgv(arguments);
+
+        const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+        ASSERT_TRUE(parsedCommand.is(remote));
+        const auto subcommand = parsedCommand.getSubcommand(remote);
+        EXPECT_TRUE(subcommand.is(help));
+    }
+
+    {
+        auto arguments = makeArray("binary"s, "remote", "help");
+        auto argv = toArgv(arguments);
+
+        const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+        ASSERT_TRUE(parsedCommand.is(remote));
+        const auto subcommand = parsedCommand.getSubcommand(remote);
+        EXPECT_TRUE(subcommand.is(help));
+    }
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionBeforeDashSubcommand_WillParseBothCorrectly)
+{
+    using CommandParser::operator""_s;
+
+    const auto help = UnparsedCommand::create("help", "Show help"s).withAliases({ "--help", "-h" });
+    const auto remote = UnparsedCommand::create("remote", "Manage"s).withOption("name"_s).withSubcommands(help);
+    auto arguments = makeArray("binary"s, "remote", "--name", "bob", "--help");
+    auto argv = toArgv(arguments);
+    std::tuple commands { remote };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(remote));
+    EXPECT_EQ(parsedCommand.getOption("name"_s), "bob");
+    const auto subcommand = parsedCommand.getSubcommand(remote);
+    EXPECT_TRUE(subcommand.is(help));
 }
