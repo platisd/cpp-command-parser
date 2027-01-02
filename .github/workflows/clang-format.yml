@@ -1,11 +1,11 @@
 name: clang-format
 
-on: [ push ]
+on: [ push, pull_request]
 
 jobs:
 
   run-clang-format:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     steps:
       - name: Fetch clang-format
         run: |
