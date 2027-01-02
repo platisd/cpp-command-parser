@@ -227,8 +227,10 @@ constexpr bool isAnOption(std::string_view argument)
     if (!startsWithSingleDash && !startsWithDoubleDash) {
         return false;
     }
-    // Contains spaces (we will eventually have to rethink this when doing #7)
-    if (argument.find(' ') != std::string_view::npos) {
+    // Contains spaces before '=' (option values after '=' may contain spaces)
+    const auto equalsPos = argument.find('=');
+    const auto namePart = equalsPos != std::string_view::npos ? argument.substr(0, equalsPos) : argument;
+    if (namePart.find(' ') != std::string_view::npos) {
         return false;
     }
     // If we start with two dashes, then there should be at least one more character
@@ -249,6 +251,13 @@ struct typeInTuple;
 template <typename T, typename... Types>
 struct typeInTuple<T, std::tuple<Types...>> : std::disjunction<std::is_same<T, Types>...> {
 };
+
+template <typename T>
+[[nodiscard]] const void* optionTypeId() noexcept
+{
+    static const char tag = 0;
+    return &tag;
+}
 
 template <typename T>
 class CommandParserOption
@@ -319,7 +328,7 @@ public:
         std::string usage,
         std::unordered_set<std::string> options,
         SubcommandsTypes subcommands = {},
-        std::unordered_set<std::string> valuedOptions = {})
+        std::unordered_map<std::string, const void*> valuedOptions = {})
         : id_ { std::move(id) }
         , aliases_ { std::move(aliases) }
         , description_ { std::move(description) }
@@ -418,7 +427,7 @@ public:
      * @return The command valued options
      * @warning This function is to be used mostly internally
      */
-    std::unordered_set<std::string> valuedOptions() const { return valuedOptions_; };
+    std::unordered_map<std::string, const void*> valuedOptions() const { return valuedOptions_; };
 
     /**
      * @brief Get the subcommands for this command
@@ -486,7 +495,7 @@ public:
         auto view = std::string_view { option.name() };
         removeAllLeading(view, '-');
         auto updatedValuedOptions = valuedOptions_;
-        updatedValuedOptions.emplace(view);
+        updatedValuedOptions[std::string { view }] = details::optionTypeId<std::decay_t<OptionType>>();
         return UnparsedCommandImpl<CommandTypes, SubcommandsTypes> {
             id_, aliases_, description_, usage_, options_, subcommands_, std::move(updatedValuedOptions)
         };
@@ -530,7 +539,7 @@ private:
     std::string usage_ {};
     std::unordered_set<std::string> options_ {};
     std::unordered_set<std::string> shortOptions_ {};
-    std::unordered_set<std::string> valuedOptions_ {};
+    std::unordered_map<std::string, const void*> valuedOptions_ {};
     SubcommandsTypes subcommands_ {};
 };
 
@@ -604,6 +613,7 @@ public:
                     std::vector<std::string> unparsedArgs {};
                     std::vector<std::string> unparsedOptions {};
                     std::unordered_map<std::string, std::string> rawOptionValues {};
+                    int parsedSubcommandArgIndex = argc;
                     for (int i = 2; i < argc; ++i) {
                         std::string_view argument { argv[i] };
                         if (details::isAnOption(argument)) {
@@ -619,7 +629,7 @@ public:
                             } else if (availableValuedOptions.find(std::string { argument })
                                        != availableValuedOptions.end()) {
                                 const auto name = std::string { argument };
-                                if (i + 1 < argc) {
+                                if (i + 1 < argc && !details::isAnOption(std::string_view { argv[i + 1] })) {
                                     rawOptionValues[name] = std::string { argv[++i] };
                                 } else {
                                     std::cerr << "Missing value for option: " << name << std::endl;
@@ -628,6 +638,10 @@ public:
                                 unparsedOptions.emplace_back(argument);
                             }
                         } else {
+                            if constexpr (std::decay_t<decltype(command)>::hasSubcommands()) {
+                                parsedSubcommandArgIndex = i;
+                                break;
+                            }
                             details::removeAllLeading(argument, '\\');
                             unparsedArgs.emplace_back(argument);
                         }
@@ -635,6 +649,7 @@ public:
 
                     // Check if command has subcommands - if so, don't check argument count for main command
                     if constexpr (std::decay_t<decltype(command)>::hasSubcommands()) {
+                        subcommandArgIndex_ = parsedSubcommandArgIndex;
                         commandHasCorrectArguments = true;
                         commandIndex_ = index;
                         commandId_ = command.id();
@@ -685,6 +700,7 @@ public:
                     }
                     // Match options (for both commands with and without subcommands)
                     if (commandHasCorrectArguments) {
+                        optionTypes_ = availableValuedOptions;
                         for (const auto& [name, value] : rawOptionValues) {
                             parsedOptions_.emplace(name);
                             parsedOptionValues_[name] = value;
@@ -791,7 +807,15 @@ public:
     {
         std::string_view view { option.name() };
         details::removeAllLeading(view, '-');
-        const auto it = parsedOptionValues_.find(std::string { view });
+        const auto name = std::string { view };
+        const auto typeIt = optionTypes_.find(name);
+        if (typeIt != optionTypes_.end()) {
+            // NOLINTNEXTLINE (cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+            assert(
+                typeIt->second == details::optionTypeId<std::decay_t<OptionType>>()
+                && "Option requested with mismatched type");
+        }
+        const auto it = parsedOptionValues_.find(name);
         if (it == parsedOptionValues_.end()) {
             return std::nullopt;
         }
@@ -832,7 +856,12 @@ public:
         // NOLINTNEXTLINE (cppcoreguidelines-pro-bounds-array-to-pointer-decay)
         assert(is(command) && "Can only get subcommand for the matched command");
         using SubcommandsType = typename CommandType::SubcommandsType;
-        return ParsedCommandImpl<SubcommandsType>(argc_ - 1, argv_ + 1, command.subcommands(), indentLevel_ + 1);
+        const auto offset = subcommandArgIndex_ - 1;
+        return ParsedCommandImpl<SubcommandsType>(
+            argc_ - offset,
+            argv_ + offset,
+            command.subcommands(),
+            indentLevel_ + 1);
     }
 
     /**
@@ -844,6 +873,7 @@ public:
 private:
     int argc_ {};
     char** argv_ {};
+    int subcommandArgIndex_ { 2 };
     std::size_t indentLevel_ {};
     std::optional<std::size_t> commandIndex_ {};
     using ParsedArgumentsType = decltype(details::transformUnparsedArgumentsType(T {}));
@@ -851,6 +881,7 @@ private:
     std::string commandId_ {};
     std::string helpPrompt_ {};
     std::unordered_set<std::string> parsedOptions_ {};
+    std::unordered_map<std::string, const void*> optionTypes_ {};
     std::unordered_map<std::string, std::string> parsedOptionValues_ {};
     std::unordered_set<std::string> unknownOptions_ {};
 
