@@ -1378,7 +1378,7 @@ TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionMissingOrWithoutValue_
     EXPECT_FALSE(parsedCommand.getOption("--label"_s).has_value());
 }
 
-TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionSharesNameWithPositional_DoesNotConsumeAsPositional)
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionsMixedWithPositionals_WillNotParseValuesAsPositionals)
 {
     using CommandParser::operator""_i;
     using CommandParser::operator""_s;
