@@ -397,34 +397,34 @@ public:
      * @brief Get the command description
      * @return The command description
      */
-    std::string usage() const { return usage_; };
+    const std::string& usage() const { return usage_; };
 
     /**
      * @brief Get the command usage
      * @return The command usage
      */
-    std::string description() const { return description_; };
+    const std::string& description() const { return description_; };
 
     /**
      * @brief Get all the command options
      * @return The command options
      * @warning This function is to be used mostly internally
      */
-    std::unordered_set<std::string> options() const { return options_; };
+    const std::unordered_set<std::string>& options() const { return options_; };
 
     /**
      * @brief Get the command short options
      * @return The command short options
      * @warning This function is to be used mostly internally
      */
-    std::unordered_set<std::string> shortOptions() const { return shortOptions_; };
+    const std::unordered_set<std::string>& shortOptions() const { return shortOptions_; };
 
     /**
      * @brief Get the command options that expect a value
      * @return The command valued options
      * @warning This function is to be used mostly internally
      */
-    std::unordered_map<std::string, const void*> valuedOptions() const { return valuedOptions_; };
+    const std::unordered_map<std::string, const void*>& valuedOptions() const { return valuedOptions_; };
 
     /**
      * @brief Get the subcommands for this command
@@ -604,7 +604,7 @@ public:
                 auto&& command) mutable {
                 if (command.matches(commandId)) {
                     commandFound = true;
-                    const auto availableValuedOptions = command.valuedOptions();
+                    const auto& availableValuedOptions = command.valuedOptions();
                     std::vector<std::string> unparsedArgs {};
                     std::vector<std::string> unparsedOptions {};
                     std::unordered_map<std::string, std::string> rawOptionValues {};
@@ -717,7 +717,7 @@ public:
                         }
                         for (const auto& unparsedOption : unparsedOptions) {
                             // Match stand-alone options
-                            const auto availableOptions = command.options();
+                            const auto& availableOptions = command.options();
                             const auto search = availableOptions.find(unparsedOption);
                             if (search != availableOptions.end()) {
                                 parsedOptions_.emplace(unparsedOption);
