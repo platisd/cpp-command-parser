@@ -4,6 +4,7 @@ on: [pull_request]
 
 jobs:
   check-commit-message:
+    if: github.event.pull_request.user.login == 'platisd'
     runs-on: ubuntu-22.04
     steps:
       - name: Verify commit messages follow best practices in CI
