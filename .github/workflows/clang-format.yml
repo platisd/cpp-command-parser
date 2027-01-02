@@ -12,7 +12,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install clang-format
       - name: Checkout repository
-        uses: actions/checkout@v2
+        uses: actions/checkout@v7
       - name: Run clang-format
         run: |
           find . \( -name \*.h -o -name \*.cpp \) -exec clang-format --Werror --dry-run {} +
