@@ -1401,3 +1401,121 @@ TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionSharesNameWithPosition
     EXPECT_EQ(parsedCommand.getOption("count"_i), 3);
     EXPECT_EQ(parsedCommand.getOption("name"_s), "alice");
 }
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionBeforeSubcommand_WillParseBothCorrectly)
+{
+    using CommandParser::operator""_s;
+
+    const auto add = UnparsedCommand::create("add", "Add a remote"s).withArgs<std::string>();
+    const auto remote = UnparsedCommand::create("remote", "Manage remotes"s).withOption("name"_s).withSubcommands(add);
+    auto arguments = makeArray("binary"s, "remote", "--name", "bob", "add", "foo");
+    auto argv = toArgv(arguments);
+    std::tuple commands { remote };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(remote));
+    EXPECT_EQ(parsedCommand.getOption("name"_s), "bob");
+    const auto subcommand = parsedCommand.getSubcommand(remote);
+    ASSERT_TRUE(subcommand.is(add));
+    EXPECT_EQ(std::get<0>(subcommand.getArgs(add)), "foo");
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionFollowedByAnotherOption_WillNotUseLatterAsValue)
+{
+    using CommandParser::operator""_s;
+
+    const auto command = UnparsedCommand::create("run", "Run task"s).withOption("name"_s).withOptions({ "verbose" });
+    auto arguments = makeArray("binary"s, "run", "--name", "--verbose");
+    auto argv = toArgv(arguments);
+    std::tuple commands { command };
+
+    testing::internal::CaptureStderr();
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    const auto stderrOutput = testing::internal::GetCapturedStderr();
+
+    ASSERT_TRUE(parsedCommand.is(command));
+    EXPECT_FALSE(parsedCommand.getOption("name"_s).has_value());
+    EXPECT_TRUE(parsedCommand.hasOption("verbose"));
+    EXPECT_THAT(stderrOutput, testing::HasSubstr("Missing value"));
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionHasNegativeNumber_WillParseValue)
+{
+    using CommandParser::operator""_i;
+
+    const auto command = UnparsedCommand::create("run", "Run task"s).withOption("count"_i);
+    auto arguments = makeArray("binary"s, "run", "--count", "-5");
+    auto argv = toArgv(arguments);
+    std::tuple commands { command };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(command));
+    EXPECT_EQ(parsedCommand.getOption("count"_i), -5);
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenCommandAndSubcommandHaveOptions_WillParseBothCorrectly)
+{
+    using CommandParser::operator""_s;
+
+    const auto add = UnparsedCommand::create("add", "Add a remote"s)
+                         .withOptions({ "force", "verbose" })
+                         .withOption("name"_s)
+                         .withArgs<std::string>();
+    const auto remote = UnparsedCommand::create("remote", "Manage remotes"s)
+                            .withOptions({ "force", "verbose" })
+                            .withOption("name"_s)
+                            .withSubcommands(add);
+    auto arguments
+        = makeArray("binary"s, "remote", "--verbose", "--name", "bob", "add", "--force", "--name", "alice", "foo");
+    auto argv = toArgv(arguments);
+    std::tuple commands { remote };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(remote));
+    EXPECT_TRUE(parsedCommand.hasOption("verbose"));
+    EXPECT_FALSE(parsedCommand.hasOption("force"));
+    EXPECT_EQ(parsedCommand.getOption("name"_s), "bob");
+
+    const auto subcommand = parsedCommand.getSubcommand(remote);
+    ASSERT_TRUE(subcommand.is(add));
+    EXPECT_TRUE(subcommand.hasOption("force"));
+    EXPECT_FALSE(subcommand.hasOption("verbose"));
+    EXPECT_EQ(subcommand.getOption("name"_s), "alice");
+    EXPECT_EQ(std::get<0>(subcommand.getArgs(add)), "foo");
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionEqualsValueContainsSpaces_WillParseFullValue)
+{
+    using CommandParser::operator""_s;
+
+    const auto command = UnparsedCommand::create("run", "Run task"s).withOption("name"_s);
+    auto arguments = makeArray("binary"s, "run", "--name=John Smith");
+    auto argv = toArgv(arguments);
+    std::tuple commands { command };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(command));
+    EXPECT_EQ(parsedCommand.getOption("name"_s), "John Smith");
+}
+
+TEST(CommandParserTest, IsAnOption_WhenSpaceAppearsBeforeEquals_WillReturnFalse)
+{
+    EXPECT_FALSE(details::isAnOption("--my name=value"));
+    EXPECT_TRUE(details::isAnOption("--name=John Smith"));
+}
+
+TEST(CommandParserTest, ParsedCommandImpl_WhenValuedOptionReadWithDifferentType_WillCrash)
+{
+    using CommandParser::operator""_i;
+    using CommandParser::operator""_s;
+
+    const auto command = UnparsedCommand::create("run", "Run task"s).withOption("count"_i);
+    auto arguments = makeArray("binary"s, "run", "--count", "3");
+    auto argv = toArgv(arguments);
+    std::tuple commands { command };
+
+    const auto parsedCommand = UnparsedCommand::parse(arguments.size(), argv.data(), commands);
+    ASSERT_TRUE(parsedCommand.is(command));
+    EXPECT_EQ(parsedCommand.getOption("count"_i), 3);
+    EXPECT_DEBUG_DEATH(static_cast<void>(parsedCommand.getOption("count"_s)), "");
+}

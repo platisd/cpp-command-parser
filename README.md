@@ -65,6 +65,34 @@ if (parsedCommand.is(all)) {
 }
 ```
 
+### Valued options
+
+Options can also take typed values using the literals in `CommandParser::literals` (such as `_i` for `int` or `_s` for
+`std::string`). Values may be passed either as `--name alice` or `--name=alice` (including spaces after `=`, e.g.
+`--name="John Smith"`):
+
+```cpp
+using namespace CommandParser::literals;
+
+const auto run = UnparsedCommand::create("run", "Run a task")
+                     .withOption("count"_i)
+                     .withOption("name"_s)
+                     .withOptions({ "verbose" });
+const std::tuple commands { run };
+const auto parsedCommand = UnparsedCommand::parse(argc, argv, commands);
+
+if (parsedCommand.is(run)) {
+    const auto count = parsedCommand.getOption("count"_i); // std::optional<int>
+    const auto name = parsedCommand.getOption("name"_s);   // std::optional<std::string>
+    if (count) {
+        std::cout << "count=" << *count << std::endl;
+    }
+    if (name) {
+        std::cout << "name=" << *name << std::endl;
+    }
+}
+```
+
 ### Subcommands
 
 Commands can have subcommands for hierarchical CLI structures:
